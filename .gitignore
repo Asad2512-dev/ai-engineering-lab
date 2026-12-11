@@ -1,0 +1,17 @@
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.env
+.env.*
+!.env.example
+logs/*
+!logs/.gitkeep
+.worktrees/
+.DS_Store
+.lab-run.lock
+prompts/active-task.generated.md
+.lab-state.json
+.lab-state.tmp

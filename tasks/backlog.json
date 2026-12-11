@@ -1,0 +1,48 @@
+[
+  {
+    "id": "python-docs-001",
+    "title": "Improve Python lab documentation",
+    "description": "Improve the Python lab README with clear examples and usage instructions without changing behavior.",
+    "risk": "low",
+    "allowed_paths": [
+      "labs/python/README.md"
+    ],
+    "validation": [],
+    "auto_merge_eligible": true,
+    "status": "todo"
+  },
+  {
+    "id": "python-tests-001",
+    "title": "Add edge-case tests for the sample utility",
+    "description": "Add focused tests for the sample Python utility. Do not modify production code unless a test exposes a clear defect; if production code must change, stop and explain.",
+    "risk": "low",
+    "allowed_paths": [
+      "labs/python/",
+      "tests/"
+    ],
+    "validation": [
+      [
+        "python",
+        "-m",
+        "unittest",
+        "discover",
+        "-s",
+        "tests"
+      ]
+    ],
+    "auto_merge_eligible": true,
+    "status": "todo"
+  },
+  {
+    "id": "architecture-review-001",
+    "title": "Review repository architecture and propose improvements",
+    "description": "Write a concise architecture review with prioritized suggestions. Do not change code, workflows, dependencies, or security settings.",
+    "risk": "medium",
+    "allowed_paths": [
+      "docs/reviews/"
+    ],
+    "validation": [],
+    "auto_merge_eligible": false,
+    "status": "todo"
+  }
+]

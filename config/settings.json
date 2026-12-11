@@ -1,0 +1,16 @@
+{
+  "base_branch": "main",
+  "task_file": "tasks/backlog.json",
+  "worktree_dir": "../ai-engineering-lab-worktrees",
+  "log_dir": "logs",
+  "max_runs_per_day": 1,
+  "max_diff_lines": 250,
+  "max_changed_files": 8,
+  "auto_merge_low_risk": false,
+  "create_prs": true,
+  "codex_command": "codex",
+  "codex_model": "",
+  "codex_timeout_minutes": 35,
+  "branch_prefix": "ai-lab",
+  "skip_if_dirty": true
+}
