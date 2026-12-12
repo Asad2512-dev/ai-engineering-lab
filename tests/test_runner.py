@@ -63,6 +63,65 @@ class PolicyTests(unittest.TestCase):
         self.assertEqual(env['PATH'], '/bin')
 
 
+class StructuredLogTests(unittest.TestCase):
+    def test_private_unique_logs_under_permissive_umask(self):
+        with tempfile.TemporaryDirectory() as directory:
+            previous = os.umask(0)
+            try:
+                first = runner.RunLog(Path(directory), 'task-1')
+                first.close()
+                second = runner.RunLog(Path(directory), 'task-1')
+                second.close()
+            finally:
+                os.umask(previous)
+            self.assertNotEqual(first.path, second.path)
+            for path in Path(directory).glob('*.log'):
+                self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+                events = [json.loads(line) for line in path.read_text().splitlines()]
+                self.assertEqual(events[0]['outcome'], 'started')
+                self.assertEqual(events[-1]['outcome'], 'finished')
+            self.assertEqual(runner.daily_runs(Path(directory)), 2)
+
+    def test_log_creation_does_not_follow_symlink_or_overwrite(self):
+        with tempfile.TemporaryDirectory() as directory:
+            log = runner.RunLog(Path(directory), 'task-1')
+            log.close()
+            original = log.path.read_bytes()
+            with patch.object(runner.os, 'open', wraps=os.open) as opened:
+                second = runner.RunLog(Path(directory), 'task-1')
+                second.close()
+                flags = opened.call_args.args[1]
+            self.assertTrue(flags & os.O_EXCL)
+            self.assertEqual(log.path.read_bytes(), original)
+
+    def test_untrusted_pr_urls_are_omitted(self):
+        for output in ('https://token@github.com/test/test/pull/1',
+                       'https://github.com/test/test/pull/1?token=SECRET',
+                       'https://github.com/test/test/pull/1#SECRET',
+                       'https://github.com.evil/test/test/pull/1',
+                       'https://github.com/test/test/pull/1\nSECRET',
+                       'https://enterprise.invalid/test/test/pull/1', 'SECRET'):
+            with self.subTest(output=output):
+                self.assertIsNone(runner.safe_pr_url(output))
+        self.assertEqual(runner.safe_pr_url('https://github.com/test/test/pull/1\n'),
+                         'https://github.com/test/test/pull/1')
+
+    def test_dynamic_exception_names_and_messages_are_omitted(self):
+        with tempfile.TemporaryDirectory() as directory:
+            log = runner.RunLog(Path(directory), 'task-1')
+            secret_exception = type('SECRET_CLASS', (Exception,), {})
+            with self.assertRaises(secret_exception):
+                log.call('codex', lambda: self.raise_exception(secret_exception('SECRET_MESSAGE')))
+            log.close()
+            text = log.path.read_text()
+            self.assertNotIn('SECRET', text)
+            self.assertIn('unexpected_failure', text)
+
+    @staticmethod
+    def raise_exception(exc):
+        raise exc
+
+
 class TaskSelectionTests(unittest.TestCase):
     def test_manual_only_is_skipped_regardless_of_runtime_status(self):
         manual = {"id": "manual", "manual_only": True, "status": "todo"}
@@ -144,6 +203,150 @@ class ExecutionTests(unittest.TestCase):
 
     def state(self):
         return runner.load_state()['task-1']['status']
+
+    def log_records(self):
+        return [json.loads(line) for path in (self.root / 'logs').glob('*.log')
+                for line in path.read_text().splitlines()]
+
+    def set_validation(self, command):
+        self.task['validation'] = [command]
+        (self.root / 'tasks/backlog.json').write_text(json.dumps([self.task]))
+        self.git('add', '.')
+        self.git('commit', '-m', 'validation setup')
+
+    def test_structured_success_events(self):
+        self.set_validation(['python3', '-c', 'pass'])
+        self.assertEqual(self.execute(), 0)
+        events = self.log_records()
+        for event in events:
+            self.assertEqual(event['task_id'], 'task-1')
+            self.assertTrue(event['timestamp_utc'].endswith('+00:00'))
+            self.assertGreaterEqual(event['duration_seconds'], 0)
+        for stage in ('codex', 'validation', 'commit', 'push', 'pr_create'):
+            completed = [event for event in events if event['stage'] == stage and event['outcome'] == 'succeeded']
+            self.assertEqual(len(completed), 1)
+            self.assertEqual(completed[0]['exit_code'], 0)
+            self.assertEqual(completed[0]['command_id'], stage)
+        validation = next(event for event in events if event['stage'] == 'validation')
+        self.assertEqual(validation['validation_index'], 1)
+        pr = next(event for event in events if event.get('pr_url'))
+        self.assertEqual(pr['pr_url'], 'https://github.com/test/test/pull/1')
+        self.assertEqual(len(list((self.root / 'logs').glob('*.log'))), 1)
+        self.assertEqual(events[-1]['stage'], 'run')
+        self.assertEqual(events[-1]['outcome'], 'finished')
+
+    def test_agent_streams_are_omitted_even_on_failure(self):
+        def process(command, **kwargs):
+            if command[0] == 'fake-codex':
+                return subprocess.CompletedProcess(command, 9, 'AGENT_STDOUT_SECRET', 'AGENT_STDERR_SECRET')
+            return self.fake_process(command, **kwargs)
+        with patch.object(runner.subprocess, 'run', side_effect=process):
+            self.assertEqual(runner.run_once(), 1)
+        text = json.dumps(self.log_records())
+        self.assertNotIn('SECRET', text)
+        event = next(e for e in self.log_records() if e['stage'] == 'codex' and e['outcome'] == 'failed')
+        self.assertEqual(event['exit_code'], 9)
+
+    def test_validation_streams_arguments_and_environment_are_omitted(self):
+        self.set_validation(['SECRET_EXECUTABLE', '--token=ARGUMENT_SECRET'])
+        def process(command, **kwargs):
+            if command[0] == 'SECRET_EXECUTABLE':
+                return subprocess.CompletedProcess(command, 7, 'VALIDATION_STDOUT_SECRET', 'VALIDATION_STDERR_SECRET')
+            return self.fake_process(command, **kwargs)
+        with patch.dict(os.environ, {'GH_TOKEN': 'ENV_SECRET'}):
+            with patch.object(runner.subprocess, 'run', side_effect=process):
+                self.assertEqual(runner.run_once(), 1)
+        text = json.dumps(self.log_records())
+        self.assertNotIn('SECRET', text)
+        event = next(e for e in self.log_records() if e['stage'] == 'validation' and e['outcome'] == 'failed')
+        self.assertEqual(event['exit_code'], 7)
+        self.assertEqual(event['command_id'], 'validation')
+        self.assertEqual(self.gh_commands, [])
+        self.assertEqual(self.state(), 'needs_review')
+
+    def test_timeout_exception_payload_is_omitted(self):
+        def process(command, **kwargs):
+            if command[0] == 'fake-codex':
+                raise subprocess.TimeoutExpired(['SECRET_COMMAND'], 1,
+                                                output='SECRET_OUTPUT', stderr='SECRET_STDERR')
+            return self.fake_process(command, **kwargs)
+        with patch.object(runner.subprocess, 'run', side_effect=process):
+            self.assertEqual(runner.run_once(), 1)
+        events = self.log_records()
+        self.assertNotIn('SECRET', json.dumps(events))
+        self.assertTrue(any(e.get('exception_category') == 'timeout' for e in events))
+        self.assertEqual(events[-1]['outcome'], 'failed')
+        self.assertFalse(runner.LOCK.exists())
+
+    def test_validation_exception_text_and_arguments_are_omitted(self):
+        self.set_validation(['SECRET_COMMAND', 'SECRET_ARGUMENT'])
+        def process(command, **kwargs):
+            if command[0] == 'SECRET_COMMAND':
+                raise subprocess.CalledProcessError(8, command, output='SECRET_OUTPUT', stderr='SECRET_STDERR')
+            return self.fake_process(command, **kwargs)
+        with patch.object(runner.subprocess, 'run', side_effect=process):
+            self.assertEqual(runner.run_once(), 1)
+        events = self.log_records()
+        self.assertNotIn('SECRET', json.dumps(events))
+        self.assertTrue(any(e.get('exception_category') == 'command_failure' for e in events))
+        failure = next(e for e in events if e.get('exception_category') == 'command_failure')
+        self.assertEqual(failure['exit_code'], 8)
+
+    def test_git_push_failure_is_logged_without_remote_output(self):
+        def process(command, **kwargs):
+            if command[0] == 'git' and 'push' in command:
+                return subprocess.CompletedProcess(command, 23, 'REMOTE_SECRET', 'REMOTE_SECRET')
+            return self.fake_process(command, **kwargs)
+        with patch.object(runner.subprocess, 'run', side_effect=process):
+            self.assertEqual(runner.run_once(), 1)
+        events = self.log_records()
+        self.assertNotIn('SECRET', json.dumps(events))
+        event = next(e for e in events if e['stage'] == 'push' and e['outcome'] == 'failed')
+        self.assertEqual(event['exit_code'], 23)
+        self.assertEqual(event['exception_category'], 'git_failure')
+        self.assertEqual(self.gh_commands, [])
+
+    def test_pr_failure_streams_and_arguments_are_omitted(self):
+        def process(command, **kwargs):
+            if command[0] == 'gh':
+                return subprocess.CompletedProcess(command, 6, 'PR_STDOUT_SECRET', 'PR_STDERR_SECRET')
+            return self.fake_process(command, **kwargs)
+        with patch.object(runner.subprocess, 'run', side_effect=process):
+            self.assertEqual(runner.run_once(), 1)
+        events = self.log_records()
+        self.assertNotIn('SECRET', json.dumps(events))
+        event = next(e for e in events if e['stage'] == 'pr_create' and e['outcome'] == 'failed')
+        self.assertEqual(event['exit_code'], 6)
+        self.assertEqual(self.state(), 'pr_failed')
+
+    def test_unsafe_pr_output_is_not_logged_or_used_for_merge(self):
+        def process(command, **kwargs):
+            if command[0] == 'gh':
+                self.gh_commands.append(command)
+                return subprocess.CompletedProcess(command, 0,
+                    'https://github.com/test/test/pull/1?token=PR_SECRET', '')
+            return self.fake_process(command, **kwargs)
+        with patch.object(runner.subprocess, 'run', side_effect=process):
+            self.assertEqual(runner.run_once(), 0)
+        self.assertNotIn('PR_SECRET', json.dumps(self.log_records()))
+        self.assertFalse(any('pr_url' in e for e in self.log_records()))
+        self.assertEqual(len(self.gh_commands), 1)
+        self.assertEqual(self.state(), 'pr_open')
+
+    def test_logging_initialization_failure_releases_lock_without_running_agent(self):
+        with patch.object(runner, 'RunLog', side_effect=OSError('SECRET_STORAGE_ERROR')):
+            with patch.object(runner, 'codex_command') as codex:
+                self.assertEqual(self.execute(), 1)
+                codex.assert_not_called()
+        self.assertFalse(runner.LOCK.exists())
+        self.assertEqual(self.gh_commands, [])
+
+    def test_daily_limit_does_not_create_extra_log(self):
+        with patch.object(runner, 'load_settings', return_value={**self.settings, 'max_runs_per_day': 1}):
+            self.assertEqual(self.execute(), 0)
+            runner.update_task(Path('unused'), [], 'task-1', 'todo')
+            self.assertEqual(self.execute(), 0)
+        self.assertEqual(len(list((self.root / 'logs').glob('*.log'))), 1)
 
     def test_manual_only_run_never_starts_agent_or_worktree(self):
         self.task['manual_only'] = True

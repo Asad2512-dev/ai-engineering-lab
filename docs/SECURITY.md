@@ -31,6 +31,21 @@ Git hooks are disabled for orchestrated Git commands. No content-based secret
 scanner is included: a secret pasted into an allowed document can still be
 published. Review diffs and use GitHub secret scanning.
 
+Each selected task attempt gets one exclusive, uniquely named `0600` JSONL file
+in the configured log directory. Events contain UTC timestamps, a run ID,
+validated task IDs from trusted policy, fixed execution-stage/command identifiers,
+validation indices, exit codes, monotonic durations, and fixed exception categories
+and messages. Command arguments, environment values, filesystem paths, tracebacks,
+and exception text are omitted. No diagnostic excerpts are retained. Git push and
+PR creation outcomes are recorded without their raw output. Only canonical
+`https://github.com/OWNER/REPO/pull/NUMBER` URLs are retained; URLs with credentials,
+queries, fragments, extra text, or other hosts are omitted and are not used for
+auto-merge. Task IDs and repository/owner names must never contain secrets.
+Early exits for locks, dirty repositories, daily caps, or no eligible tasks do not
+create attempt logs or consume another daily slot. A log write failure stops
+execution and the runner still releases its lock; it cannot guarantee that the
+failure itself is recorded when storage is unavailable.
+
 If explicitly enabled later, gh --auto can merge immediately when GitHub's
 requirements are already satisfied. It does not itself guarantee a review or a
 waiting period. Configure branch protection and required checks first. Merge
