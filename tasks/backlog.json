@@ -14,10 +14,9 @@
   {
     "id": "python-tests-001",
     "title": "Add edge-case tests for the sample utility",
-    "description": "Add focused tests for the sample Python utility. Do not modify production code unless a test exposes a clear defect; if production code must change, stop and explain.",
+    "description": "Add focused tests for the sample Python utility. Do not modify production code. If a test exposes a production defect, stop and explain.",
     "risk": "low",
     "allowed_paths": [
-      "labs/python/",
       "tests/"
     ],
     "validation": [
@@ -43,6 +42,7 @@
     ],
     "validation": [],
     "auto_merge_eligible": false,
-    "status": "todo"
+    "status": "todo",
+    "manual_only": true
   }
 ]

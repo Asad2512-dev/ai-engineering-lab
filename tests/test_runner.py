@@ -63,6 +63,30 @@ class PolicyTests(unittest.TestCase):
         self.assertEqual(env['PATH'], '/bin')
 
 
+class TaskSelectionTests(unittest.TestCase):
+    def test_manual_only_is_skipped_regardless_of_runtime_status(self):
+        manual = {"id": "manual", "manual_only": True, "status": "todo"}
+        automatic = {"id": "automatic", "status": "todo"}
+        states_to_check = [{}, {"manual": {"manual_only": False}}]
+        states_to_check += [{"manual": {"status": state, "manual_only": False}}
+                            for state in ("todo", "running", "done", "needs_review", None)]
+        for states in states_to_check:
+            with self.subTest(states=states):
+                self.assertIsNone(runner.select_task([manual], states))
+                self.assertIs(runner.select_task([manual, automatic], states), automatic)
+
+    def test_manual_only_is_skipped_when_state_file_is_missing(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            with patch.object(runner, 'ROOT', Path(temporary)):
+                self.assertIsNone(runner.select_task(
+                    [{"id": "manual", "manual_only": True}], runner.load_state()))
+
+    def test_completed_automatic_task_is_skipped(self):
+        docs = {"id": "docs", "status": "todo"}
+        tests = {"id": "tests", "status": "todo"}
+        self.assertIs(runner.select_task([docs, tests], {"docs": {"status": "done"}}), tests)
+
+
 class ExecutionTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -120,6 +144,26 @@ class ExecutionTests(unittest.TestCase):
 
     def state(self):
         return runner.load_state()['task-1']['status']
+
+    def test_manual_only_run_never_starts_agent_or_worktree(self):
+        self.task['manual_only'] = True
+        backlog = self.root / 'tasks/backlog.json'
+        backlog.write_text(json.dumps([self.task]))
+        self.git('add', '.')
+        self.git('commit', '-m', 'manual-only setup')
+        for states in (None, {'task-1': {'status': 'todo', 'manual_only': False}}):
+            with self.subTest(states=states):
+                state_path = self.root / '.lab-state.json'
+                if states is not None:
+                    state_path.write_text(json.dumps(states))
+                original = state_path.read_bytes() if state_path.exists() else None
+                with patch.object(runner, 'codex_command') as codex:
+                    self.assertEqual(self.execute(), 0)
+                    codex.assert_not_called()
+                self.assertFalse((self.root.parent / 'trees').exists())
+                self.assertEqual(self.gh_commands, [])
+                self.assertEqual(state_path.read_bytes() if state_path.exists() else None, original)
+                self.assertFalse(runner.LOCK.exists())
 
     def test_success_backlog_unchanged_and_no_reexecution(self):
         original = (self.root / 'tasks/backlog.json').read_bytes()

@@ -64,6 +64,37 @@ Edit `config/settings.json` for the base branch, daily run cap, diff limits, wor
 
 Edit `tasks/backlog.json` to add tasks. Each task includes an ID, description, risk, allowed paths, trusted validation commands, and auto-merge eligibility. Treat this file as trusted policy. Do not let the AI edit it.
 
+## Local environment
+
+`.env.example` contains empty credential values and is safe to commit. A local
+`.env` is ignored by Git; never commit it or paste credential values into logs.
+
+| Variable | Purpose | Manual configuration |
+| --- | --- | --- |
+| `OPENAI_API_KEY` | Optional credential for tools that use OpenAI API authentication. The current lab runner does not use or forward it to Codex. | Leave empty for this lab's documented login flow. Only configure it separately if an external tool requires API authentication. |
+
+The application does **not** load `.env`: creating or editing it does not change
+runtime configuration. No dotenv dependency is needed for the current setup.
+Keep application settings in `config/settings.json`, and authenticate separately
+with `codex login` and `gh auth login`.
+
+For optional overrides, the runner reads these from the already exported process
+environment, not from `.env`:
+
+| Variable | Purpose |
+| --- | --- |
+| `GH_TOKEN` | Optional GitHub CLI authentication token; forwarded only to `gh`. |
+| `GITHUB_TOKEN` | Alternative GitHub CLI authentication token; forwarded only to `gh`. |
+| `GH_HOST` | Optional GitHub CLI hostname override; forwarded only to `gh`. |
+| `CODEX_HOME` | Optional location for Codex configuration and authentication files. |
+
+None of these overrides is required for the default CLI login setup. Standard
+system variables such as `PATH`, `HOME`, locale, and temporary-directory settings
+are inherited through the runner's environment allowlist; they do not need to be
+added to `.env`. Scheduled processes have their own environment and do not source
+this file. If automatic `.env` loading is introduced later, it should explicitly
+limit which variables are accepted and preserve subprocess secret filtering.
+
 ## Safety model
 
 A task is eligible for auto-merge only when:

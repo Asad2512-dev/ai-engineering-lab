@@ -12,7 +12,7 @@ def launchd_plist(root: Path) -> bytes:
         "StartCalendarInterval": [
             {"Weekday": day, "Hour": 10, "Minute": 15} for day in range(1, 6)
         ],
-        "EnvironmentVariables": {"PATH": "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"},
+        "EnvironmentVariables": {"PATH": str(root / ".venv/bin") + ":/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"},
         "StandardOutPath": str(root / "logs/launchd.out.log"),
         "StandardErrorPath": str(root / "logs/launchd.err.log"),
     })

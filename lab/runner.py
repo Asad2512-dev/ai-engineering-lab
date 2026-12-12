@@ -59,6 +59,14 @@ def load_state() -> dict:
     return json.loads(path.read_text()) if path.exists() else {}
 
 
+def select_task(tasks: list[dict], states: dict) -> dict | None:
+    """Select automatic work; runtime state cannot override manual-only policy."""
+    return next((task for task in tasks
+                 if not task.get("manual_only", False)
+                 and states.get(task["id"], {}).get(
+                     "status", task.get("status", "todo")) == "todo"), None)
+
+
 def update_task(task_file: Path, tasks: list[dict], task_id: str, state: str) -> None:
     # task_file and tasks are trusted input only; never rewrite the backlog.
     states = load_state()
@@ -127,7 +135,7 @@ def run_once() -> int:
         task_file = ROOT / settings["task_file"]
         tasks = json.loads(task_file.read_text())
         states = load_state()
-        task = next((item for item in tasks if states.get(item["id"], {}).get("status", item.get("status", "todo")) == "todo"), None)
+        task = select_task(tasks, states)
         if not task:
             print("No pending tasks.")
             return 0
